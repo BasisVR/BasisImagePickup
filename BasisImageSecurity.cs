@@ -37,7 +37,7 @@ namespace Basis.ImagePickup
     }
 
     /// <summary>
-    /// PNG/JPEG/GIF import hardening applied to file drops, with sanitized PNG and normalized animation
+    /// PNG/JPEG/GIF/WebP import hardening applied to file drops, with sanitized PNG and normalized animation
     /// validation for bytes received over the network. Mirrors the OWASP File Upload guidance adapted to a local/relayed context:
     /// extension allowlist, magic-byte signature, size cap, dimensions parsed before decode
     /// (decompression-bomb guard), guarded decode, and a PNG re-encode that strips injected payloads.
@@ -49,6 +49,7 @@ namespace Basis.ImagePickup
             Png = 0,
             Jpeg = 1,
             Gif = 2,
+            WebP = 3,
         }
 
         private static readonly byte[] PngSignature =
@@ -85,7 +86,7 @@ namespace Basis.ImagePickup
 
             if (!TryGetSourceFormatFromExtension(path, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, or .gif";
+                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .gif, or .webp";
                 return result;
             }
 
@@ -110,10 +111,7 @@ namespace Basis.ImagePickup
                 result.Error = "Empty file";
                 return result;
             }
-            int sourceByteLimit =
-                sourceFormat == SourceImageFormat.Gif
-                    ? BasisImagePickupSettings.MaxAnimationSourceBytes
-                    : BasisImagePickupSettings.MaxSourceBytes;
+            int sourceByteLimit = SourceByteLimit(sourceFormat);
             if (info.Length > sourceByteLimit)
             {
                 result.Error = DescribeByteLimit("Source file", info.Length, sourceByteLimit);
@@ -162,6 +160,10 @@ namespace Basis.ImagePickup
             {
                 result.Error = headerError;
                 return result;
+            }
+            if (sourceFormat == SourceImageFormat.WebP)
+            {
+                return BuildFromWebP(bytes);
             }
             if (!SourceDimensionsWithinCaps(width, height, out string capError))
             {
@@ -219,14 +221,11 @@ namespace Basis.ImagePickup
             }
             if (!TryGetSourceFormatFromSignature(bytes, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image data; only PNG, JPEG, and GIF data can be pasted";
+                result.Error = "Unsupported image data; only PNG, JPEG, GIF, and WebP data can be pasted";
                 return result;
             }
 
-            int sourceByteLimit =
-                sourceFormat == SourceImageFormat.Gif
-                    ? BasisImagePickupSettings.MaxAnimationSourceBytes
-                    : BasisImagePickupSettings.MaxSourceBytes;
+            int sourceByteLimit = SourceByteLimit(sourceFormat);
             if (bytes.Length > sourceByteLimit)
             {
                 result.Error = DescribeByteLimit("Pasted image", bytes.Length, sourceByteLimit);
@@ -249,6 +248,10 @@ namespace Basis.ImagePickup
                 return BuildFromGifData(bytes);
             }
 
+            if (sourceFormat == SourceImageFormat.WebP)
+            {
+                return BuildFromWebP(bytes);
+            }
             if (!SourceDimensionsWithinCaps(width, height, out string capError))
             {
                 result.Error = capError;
@@ -326,7 +329,7 @@ namespace Basis.ImagePickup
 
             if (!TryGetSourceFormatFromExtension(path, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, or .gif";
+                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .gif, or .webp";
                 return result;
             }
 
@@ -351,10 +354,7 @@ namespace Basis.ImagePickup
                 result.Error = "Empty file";
                 return result;
             }
-            int sourceByteLimit =
-                sourceFormat == SourceImageFormat.Gif
-                    ? BasisImagePickupSettings.MaxAnimationSourceBytes
-                    : BasisImagePickupSettings.MaxSourceBytes;
+            int sourceByteLimit = SourceByteLimit(sourceFormat);
             if (info.Length > sourceByteLimit)
             {
                 result.Error = DescribeByteLimit("Source file", info.Length, sourceByteLimit);
@@ -396,6 +396,10 @@ namespace Basis.ImagePickup
             {
                 result.Error = headerError;
                 return result;
+            }
+            if (sourceFormat == SourceImageFormat.WebP)
+            {
+                return await BuildFromWebPAsync(bytes);
             }
             if (!SourceDimensionsWithinCaps(width, height, out string capError))
             {
@@ -445,14 +449,11 @@ namespace Basis.ImagePickup
             }
             if (!TryGetSourceFormatFromSignature(bytes, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image data; only PNG, JPEG, and GIF data can be pasted";
+                result.Error = "Unsupported image data; only PNG, JPEG, GIF, and WebP data can be pasted";
                 return result;
             }
 
-            int sourceByteLimit =
-                sourceFormat == SourceImageFormat.Gif
-                    ? BasisImagePickupSettings.MaxAnimationSourceBytes
-                    : BasisImagePickupSettings.MaxSourceBytes;
+            int sourceByteLimit = SourceByteLimit(sourceFormat);
             if (bytes.Length > sourceByteLimit)
             {
                 result.Error = DescribeByteLimit("Pasted image", bytes.Length, sourceByteLimit);
@@ -475,6 +476,10 @@ namespace Basis.ImagePickup
                 return BuildFromGifData(bytes);
             }
 
+            if (sourceFormat == SourceImageFormat.WebP)
+            {
+                return await BuildFromWebPAsync(bytes);
+            }
             if (!SourceDimensionsWithinCaps(width, height, out string capError))
             {
                 result.Error = capError;
@@ -851,6 +856,283 @@ namespace Basis.ImagePickup
             }
         }
 
+        private static int SourceByteLimit(SourceImageFormat format)
+        {
+            if (format == SourceImageFormat.Gif)
+            {
+                return BasisImagePickupSettings.MaxAnimationSourceBytes;
+            }
+            if (format == SourceImageFormat.WebP)
+            {
+                return Math.Max(BasisImagePickupSettings.MaxSourceBytes, BasisImagePickupSettings.MaxAnimationSourceBytes);
+            }
+            return BasisImagePickupSettings.MaxSourceBytes;
+        }
+
+        private struct WebPDecodeCaps
+        {
+            public long CanvasPixels;
+            public long TotalFramePixels;
+        }
+
+        private static bool TryGetWebPCaps(byte[] bytes, out WebPDecodeCaps caps, out string error)
+        {
+            caps = default;
+            if (!BasisWebPDecoder.TryReadInfo(bytes, out int width, out int height, out bool animated, out error))
+            {
+                return false;
+            }
+            int byteLimit;
+            if (animated)
+            {
+                if (!AnimationDimensionsWithinCaps(width, height, out error))
+                {
+                    return false;
+                }
+                caps.CanvasPixels = BasisImagePickupSettings.MaxAnimationCanvasPixels;
+                caps.TotalFramePixels = BasisImagePickupSettings.MaxAnimationDecodedFramePixels;
+                byteLimit = BasisImagePickupSettings.MaxAnimationSourceBytes;
+            }
+            else
+            {
+                if (!SourceDimensionsWithinCaps(width, height, out error))
+                {
+                    return false;
+                }
+                caps.CanvasPixels = BasisImagePickupSettings.MaxSourceTotalPixels;
+                caps.TotalFramePixels = BasisImagePickupSettings.MaxSourceTotalPixels;
+                byteLimit = BasisImagePickupSettings.MaxSourceBytes;
+            }
+            if (bytes.Length > byteLimit)
+            {
+                error = DescribeByteLimit("Source file", bytes.Length, byteLimit);
+                return false;
+            }
+            return true;
+        }
+
+        private sealed class WebPDecoded
+        {
+            public BasisWebPImage Image;
+            public byte[] StillOrPoster;
+            public List<BasisAnimatedImageFrameSource> Frames;
+            public string Error;
+        }
+
+        private static WebPDecoded DecodeWebP(byte[] bytes, WebPDecodeCaps caps)
+        {
+            var decoded = new WebPDecoded();
+            if (
+                !BasisWebPDecoder.TryDecode(
+                    bytes,
+                    caps.CanvasPixels,
+                    BasisImagePickupSettings.MaxAnimationFrames,
+                    caps.TotalFramePixels,
+                    out BasisWebPImage image,
+                    out string error
+                )
+            )
+            {
+                decoded.Error = "WebP decode failed: " + error;
+                return decoded;
+            }
+            if (image.Frames == null || image.Frames.Count == 0)
+            {
+                decoded.Error = "WebP has no frames";
+                return decoded;
+            }
+            decoded.Image = image;
+            decoded.StillOrPoster = BasisWebPDecoder.ComposeFirstFrame(image);
+            if (image.IsAnimated && image.Frames.Count > 1)
+            {
+                decoded.Frames = BuildWebPFrameSources(image);
+            }
+            return decoded;
+        }
+
+        private static List<BasisAnimatedImageFrameSource> BuildWebPFrameSources(BasisWebPImage image)
+        {
+            var sources = new List<BasisAnimatedImageFrameSource>(image.Frames.Count);
+            for (int i = 0; i < image.Frames.Count; i++)
+            {
+                BasisWebPFrame frame = image.Frames[i];
+                int width = frame.Width;
+                int height = frame.Height;
+                var pixels = new Color32[width * height];
+                for (int y = 0; y < height; y++)
+                {
+                    int source = y * width * 4;
+                    int destination = (height - 1 - y) * width;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int s = source + x * 4;
+                        pixels[destination + x] = new Color32(frame.Rgba[s], frame.Rgba[s + 1], frame.Rgba[s + 2], frame.Rgba[s + 3]);
+                    }
+                }
+                sources.Add(
+                    new BasisAnimatedImageFrameSource(
+                        new RectInt(frame.X, image.CanvasHeight - frame.Y - height, width, height),
+                        frame.DurationMilliseconds * 1000L,
+                        frame.Blend ? BasisAnimationBlend.Over : BasisAnimationBlend.Source,
+                        frame.DisposeToBackground ? BasisAnimationDisposal.Background : BasisAnimationDisposal.None,
+                        pixels
+                    )
+                );
+            }
+            return sources;
+        }
+
+        private static bool TryCreateWebPTexture(byte[] rgba, int width, int height, out Texture2D texture, out string error)
+        {
+            int stride = width * 4;
+            byte[] bottomUp = new byte[rgba.Length];
+            for (int y = 0; y < height; y++)
+            {
+                Buffer.BlockCopy(rgba, y * stride, bottomUp, (height - 1 - y) * stride, stride);
+            }
+            texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            try
+            {
+                texture.LoadRawTextureData(bottomUp);
+                texture.Apply(false, false);
+            }
+            catch (Exception e)
+            {
+                DestroyDecoded(texture);
+                texture = null;
+                error = "Pixel upload failed: " + e.Message;
+                return false;
+            }
+            error = null;
+            return true;
+        }
+
+        private static bool TryCreateWebPAnimation(WebPDecoded decoded, out BasisAnimatedImageData data, out string error)
+        {
+            data = null;
+            error = null;
+            if (decoded.Frames == null)
+            {
+                return false;
+            }
+            return BasisAnimatedImageData.TryCreate(
+                decoded.Image.CanvasWidth,
+                decoded.Image.CanvasHeight,
+                decoded.Image.LoopCount,
+                new Color32(0, 0, 0, 0),
+                decoded.Frames,
+                out data,
+                out error
+            );
+        }
+
+        private static void AttachWebPPayload(ref BasisImageValidationResult result, BasisAnimatedImageData data, BasisBurstAnimationEncodeResult encoded)
+        {
+            result.Animation = data;
+            if (encoded != null && encoded.Ok)
+            {
+                result.AnimationPayload = encoded.TakePayload();
+            }
+            else
+            {
+                result.AnimationNetworkError = encoded?.Error ?? "WebP animation encoding failed";
+            }
+        }
+
+        private static BasisImageValidationResult BuildFromWebP(byte[] bytes)
+        {
+            if (!TryGetWebPCaps(bytes, out WebPDecodeCaps caps, out string capError))
+            {
+                return new BasisImageValidationResult { Error = capError };
+            }
+            WebPDecoded decoded = DecodeWebP(bytes, caps);
+            if (decoded.Error != null)
+            {
+                return new BasisImageValidationResult { Error = decoded.Error };
+            }
+            BasisWebPImage image = decoded.Image;
+            if (!TryCreateWebPTexture(decoded.StillOrPoster, image.CanvasWidth, image.CanvasHeight, out Texture2D texture, out string uploadError))
+            {
+                return new BasisImageValidationResult { Error = uploadError };
+            }
+            bool animated = decoded.Frames != null;
+            BasisImageValidationResult result = FinishTexture(texture, null, true, !animated);
+            if (!result.Ok || !animated)
+            {
+                return result;
+            }
+            if (!TryCreateWebPAnimation(decoded, out BasisAnimatedImageData data, out string animationError))
+            {
+                result.AnimationNetworkError = animationError;
+                return result;
+            }
+            BasisBurstAnimationEncodeResult encoded = null;
+            try
+            {
+                using var request = new BasisBurstAnimationEncodeRequest(data);
+                encoded = request.Complete();
+            }
+            catch (Exception e)
+            {
+                result.AnimationNetworkError = "WebP animation encoding failed: " + e.Message;
+            }
+            AttachWebPPayload(ref result, data, encoded);
+            return result;
+        }
+
+        private static async Task<BasisImageValidationResult> BuildFromWebPAsync(byte[] bytes)
+        {
+            if (!TryGetWebPCaps(bytes, out WebPDecodeCaps caps, out string capError))
+            {
+                return new BasisImageValidationResult { Error = capError };
+            }
+            WebPDecoded decoded;
+            try
+            {
+                decoded = await BasisTasks.Run(() => DecodeWebP(bytes, caps));
+            }
+            catch (Exception e)
+            {
+                return new BasisImageValidationResult { Error = "WebP decode failed: " + e.Message };
+            }
+            if (decoded.Error != null)
+            {
+                return new BasisImageValidationResult { Error = decoded.Error };
+            }
+            BasisWebPImage image = decoded.Image;
+            if (!TryCreateWebPTexture(decoded.StillOrPoster, image.CanvasWidth, image.CanvasHeight, out Texture2D texture, out string uploadError))
+            {
+                return new BasisImageValidationResult { Error = uploadError };
+            }
+            bool animated = decoded.Frames != null;
+            BasisImageValidationResult result = await FinishTextureAsync(texture, null, true, !animated);
+            if (!result.Ok || !animated)
+            {
+                return result;
+            }
+            if (!TryCreateWebPAnimation(decoded, out BasisAnimatedImageData data, out string animationError))
+            {
+                result.AnimationNetworkError = animationError;
+                return result;
+            }
+            BasisBurstAnimationEncodeResult encoded = null;
+            try
+            {
+                using var request = new BasisBurstAnimationEncodeRequest(data);
+                while (!request.IsCompleted)
+                {
+                    await Task.Yield();
+                }
+                encoded = request.Complete();
+            }
+            catch (Exception e)
+            {
+                result.AnimationNetworkError = "WebP animation encoding failed: " + e.Message;
+            }
+            AttachWebPPayload(ref result, data, encoded);
+            return result;
+        }
+
         /// <summary>
         /// Reads a GIF's canvas size from its 10-byte logical screen descriptor without decoding it.
         /// The Burst decoder emits its poster at exactly these dimensions, so a pickup card sized from
@@ -975,6 +1257,11 @@ namespace Basis.ImagePickup
                 format = SourceImageFormat.Gif;
             return true;
         }
+            if (extension.Equals(".webp", StringComparison.OrdinalIgnoreCase))
+            {
+                format = SourceImageFormat.WebP;
+                return true;
+            }
             return false;
         }
 
@@ -1011,6 +1298,11 @@ namespace Basis.ImagePickup
                 format = SourceImageFormat.Gif;
                 return true;
             }
+            if (BasisWebPDecoder.IsWebP(data))
+            {
+                format = SourceImageFormat.WebP;
+                return true;
+            }
 
             return false;
         }
@@ -1028,6 +1320,7 @@ namespace Basis.ImagePickup
                 SourceImageFormat.Png => TryReadPngDimensions(data, out width, out height, out error),
                 SourceImageFormat.Jpeg => TryReadJpegDimensions(data, out width, out height, out error),
                 SourceImageFormat.Gif => BasisGifDecoder.TryReadDimensions(data, out width, out height, out error),
+                SourceImageFormat.WebP => BasisWebPDecoder.TryReadInfo(data, out width, out height, out _, out error),
                 _ => FailUnsupportedFormat(out width, out height, out error),
             };
         }

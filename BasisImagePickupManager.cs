@@ -322,6 +322,7 @@ namespace Basis.ImagePickup
             /// was affordable at eight chunks a frame; at the rates a fast link now allows it is not.
             /// </summary>
             public byte[] ChunkBuffer;
+            public readonly BasisImagePickupRoute Route = new BasisImagePickupRoute();
         }
 
         private sealed class OutboundAnimationTransfer
@@ -340,6 +341,7 @@ namespace Basis.ImagePickup
             public long EnqueuedTimestamp;
             public long FirstPacketQueueTicks;
             public TransferRate Rate;
+            public readonly BasisImagePickupRoute Route = new BasisImagePickupRoute();
         }
 
         private static readonly Dictionary<Guid, BasisImagePickupObject> _images = new();
@@ -734,7 +736,36 @@ namespace Basis.ImagePickup
                 BasisDebug.LogError("Image pickup manager has no network id assigned yet.", LogTag);
                 return;
             }
-            BasisNetworkGenericMessages.OnNetworkMessageSendDirect(NetworkID, buffer, deliveryMethod, recipients);
+            // Receivers ignore repeats, so whatever a direct link did not deliver before it ended can be sent again.
+            if (deliveryMethod == DeliveryMethod.ReliableOrdered)
+            {
+                BasisNetworkGenericMessages.OnNetworkMessageSendDirectResending(NetworkID, buffer, recipients);
+            }
+            else
+            {
+                BasisNetworkGenericMessages.OnNetworkMessageSendDirect(NetworkID, buffer, deliveryMethod, recipients);
+            }
+        }
+
+        [NoAutoStaticsCleanup] private static readonly Func<ushort, object> _directLinkOf = static recipient => BasisP2PManager.TryGetP2PPeer(recipient, out NetPeer peer) ? peer : null;
+
+        /// <summary>One message of a transfer to its cohort, split as its route says.</summary>
+        private static void SendTransfer(byte[] buffer, BasisImagePickupRoute route, ushort[] recipients)
+        {
+            if (!HasNetworkID)
+            {
+                BasisDebug.LogError("Image pickup manager has no network id assigned yet.", LogTag);
+                return;
+            }
+            route.Refresh(recipients, _directLinkOf);
+            if (route.Direct.Length > 0)
+            {
+                BasisNetworkGenericMessages.OnNetworkMessageSendDirectResending(NetworkID, buffer, route.Direct);
+            }
+            if (route.Relayed.Length > 0)
+            {
+                BasisNetworkGenericMessages.OnNetworkMessageSendDirectRelayed(NetworkID, buffer, DeliveryMethod.ReliableOrdered, route.Relayed);
+            }
         }
 
         /// <summary>
@@ -1841,15 +1872,17 @@ namespace Basis.ImagePickup
         /// for each of them separately. Every queued transfer carries a non-empty cohort, so there is no
         /// broadcast case to fall back to.
         /// </summary>
-        private static void CountRecipients(ushort[] recipients, out int directCount, out int relayCount, out int directQueuedPackets)
+        private static void CountRecipients(BasisImagePickupRoute route, ushort[] recipients, out int directCount, out int relayCount, out int directQueuedPackets)
         {
+            route.Refresh(recipients, _directLinkOf);
+            ushort[] direct = route.Direct;
             directCount = 0;
-            relayCount = 0;
+            relayCount = route.Relayed.Length;
             directQueuedPackets = 0;
-            int recipientCount = recipients.Length;
-            for (int i = 0; i < recipientCount; i++)
+            int candidateCount = direct.Length;
+            for (int i = 0; i < candidateCount; i++)
             {
-                if (BasisP2PManager.TryGetP2PPeer(recipients[i], out NetPeer directPeer))
+                if (BasisP2PManager.TryGetP2PPeer(direct[i], out NetPeer directPeer))
                 {
                     directCount++;
                     directQueuedPackets = Math.Max(directQueuedPackets, directPeer.GetPacketsCountInQueue(BasisNetworkCommons.DirectSceneChannel, DeliveryMethod.ReliableOrdered));
@@ -1865,9 +1898,9 @@ namespace Basis.ImagePickup
         /// Books one bulk packet against the share budget. Headers, transforms, claims, and despawns are
         /// not metered: they are a few dozen bytes and hold up the interactive feel of a card.
         /// </summary>
-        private static bool TryReserveSendBandwidth(int payloadBytes, ushort[] recipients)
+        private static bool TryReserveSendBandwidth(int payloadBytes, BasisImagePickupRoute route, ushort[] recipients)
         {
-            CountRecipients(recipients, out int directCount, out int relayCount, out int directQueuedPackets);
+            CountRecipients(route, recipients, out int directCount, out int relayCount, out int directQueuedPackets);
             if ((relayCount > 0 && BasisImagePickupLinkProbe.ServerLinkBacklogged()) || BasisImagePickupLinkProbe.IsBacklogged(directQueuedPackets))
             {
                 return false;
@@ -4288,7 +4321,7 @@ namespace Basis.ImagePickup
                 if (!transfer.HeaderSent)
                 {
                     owned.Object.transform.GetPositionAndRotation(out transfer.Position, out transfer.Rotation);
-                    SendCustomNetworkEventDirect(
+                    SendTransfer(
                         EncodeSpawn(
                             transfer.Id,
                             transfer.OwnerId,
@@ -4300,7 +4333,7 @@ namespace Basis.ImagePickup
                             transfer.Position,
                             transfer.Rotation
                         ),
-                        DeliveryMethod.ReliableOrdered,
+                        transfer.Route,
                         transfer.Recipients
                     );
                     transfer.HeaderSent = true;
@@ -4311,7 +4344,7 @@ namespace Basis.ImagePickup
                     int offset = transfer.NextChunkIndex * chunkSize;
                     int length = Mathf.Min(chunkSize, transfer.Png.Length - offset);
                     int packetLength = ImageChunkHeaderBytes + length;
-                    if (!TryReserveSendBandwidth(packetLength, transfer.Recipients))
+                    if (!TryReserveSendBandwidth(packetLength, transfer.Route, transfer.Recipients))
                         return;
                     if (transfer.ChunkBuffer == null || transfer.ChunkBuffer.Length != packetLength)
                         transfer.ChunkBuffer = new byte[packetLength];
@@ -4323,9 +4356,9 @@ namespace Basis.ImagePickup
                         offset,
                         length
                     );
-                    SendCustomNetworkEventDirect(
+                    SendTransfer(
                         transfer.ChunkBuffer,
-                        DeliveryMethod.ReliableOrdered,
+                        transfer.Route,
                         transfer.Recipients
                     );
                     transfer.NextChunkIndex++;
@@ -4339,14 +4372,14 @@ namespace Basis.ImagePickup
                         out Vector3 finalPosition,
                         out Quaternion finalRotation
                     );
-                    SendCustomNetworkEventDirect(
+                    SendTransfer(
                         EncodeTransform(
                             transfer.Id,
                             finalPosition,
                             finalRotation,
                             owned.Object.transform.localScale.x
                         ),
-                        DeliveryMethod.ReliableOrdered,
+                        transfer.Route,
                         transfer.Recipients
                     );
                     _outboundImages.Dequeue();
@@ -4586,9 +4619,9 @@ namespace Basis.ImagePickup
                         transfer.HeaderBuffer = new byte[headerLength];
                     }
                     transfer.Packets.CopyHeaderTo(transfer.HeaderBuffer);
-                    SendCustomNetworkEventDirect(
+                    SendTransfer(
                         transfer.HeaderBuffer,
-                        DeliveryMethod.ReliableOrdered,
+                        transfer.Route,
                         transfer.Recipients
                     );
                     transfer.HeaderSent = true;
@@ -4599,7 +4632,7 @@ namespace Basis.ImagePickup
                 while (chunksRemaining > 0 && batchIndex >= 0 && batchIndex < transfer.Packets.PacketCount)
                 {
                     int packetLength = transfer.Packets.GetPacketLength(batchIndex);
-                    if (!TryReserveSendBandwidth(packetLength, transfer.Recipients))
+                    if (!TryReserveSendBandwidth(packetLength, transfer.Route, transfer.Recipients))
                         return;
                     int fullPacketLength =
                         BasisAnimatedImageNetworkCodec.AnimationChunkHeaderSize
@@ -4623,7 +4656,7 @@ namespace Basis.ImagePickup
                     }
                     transfer.Packets.CopyPacketTo(batchIndex, packet);
 
-                    SendCustomNetworkEventDirect(packet, DeliveryMethod.ReliableOrdered, transfer.Recipients);
+                    SendTransfer(packet, transfer.Route, transfer.Recipients);
                     transfer.NextChunkIndex++;
                     transfer.Rate.MovedBytes += Math.Max(
                         0,
