@@ -29,12 +29,13 @@ namespace Basis.ImagePickup.Tests
         [TestCase("image.JPEG")]
         [TestCase("image.gif")]
         [TestCase("image.GIF")]
+        [TestCase("image.webp")]
+        [TestCase("image.WEBP")]
         public void SupportedImageExtensionsAreAccepted(string path)
         {
             Assert.That(BasisImageSecurity.HasSupportedImageExtension(path), Is.True);
         }
 
-        [TestCase("image.webp")]
         [TestCase("image.exr")]
         [TestCase("image.png.exe")]
         [TestCase("")]
