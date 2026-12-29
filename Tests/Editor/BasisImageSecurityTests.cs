@@ -27,6 +27,7 @@ namespace Basis.ImagePickup.Tests
         [TestCase("image.PNG")]
         [TestCase("image.jpg")]
         [TestCase("image.JPEG")]
+        [TestCase("image.jfif")]
         [TestCase("image.gif")]
         [TestCase("image.GIF")]
         [TestCase("image.webp")]

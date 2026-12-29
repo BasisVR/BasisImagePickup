@@ -24,7 +24,7 @@ namespace Basis.ImagePickup
         {
             BasisImagePickupManager.Initialize();
 
-            BasisDesktopFileDrop.RegisterAcceptedExtensions(".png", ".jpg", ".jpeg", ".gif", ".webp");
+            BasisDesktopFileDrop.RegisterAcceptedExtensions(".png", ".jpg", ".jpeg", ".jfif", ".gif", ".webp");
             BasisDesktopFileDrop.OnFilesDropped -= OnFilesDropped;
             BasisDesktopFileDrop.OnFilesDropped += OnFilesDropped;
 
