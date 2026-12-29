@@ -100,6 +100,32 @@ namespace Basis.ImagePickup.Tests
         }
 
         [UnityTest]
+        public IEnumerator PastedPixels_MatchTheSyncPath()
+        {
+            byte[] rgba = new byte[31 * 17 * 4];
+            for (int index = 0; index < rgba.Length; index++)
+            {
+                rgba[index] = (byte)(index * 7 % 251);
+            }
+            BasisImageValidationResult sync = BasisImageSecurity.ValidateRgba32(rgba, 31, 17);
+            var task = BasisImageSecurity.ValidateRgba32Async(rgba, 31, 17);
+            while (!task.IsCompleted) yield return null;
+            BasisImageValidationResult async = task.Result;
+            try
+            {
+                Assert.That(sync.Ok, Is.True, sync.Error);
+                Assert.That(async.Ok, Is.True, async.Error);
+                Assert.That(async.HasAlpha, Is.EqualTo(sync.HasAlpha));
+                Assert.That(async.CleanPng, Is.EqualTo(sync.CleanPng));
+            }
+            finally
+            {
+                DisposeResult(ref sync);
+                DisposeResult(ref async);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator AsyncPipeline_RejectsGarbage_LikeSyncDoes()
         {
             byte[] garbage = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };

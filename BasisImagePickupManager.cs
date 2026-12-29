@@ -260,6 +260,10 @@ namespace Basis.ImagePickup
             /// file, which is what <see cref="Path"/> being set means.
             /// </summary>
             public byte[] Data;
+            /// <summary>Unpacked pixels for a spawn from a clipboard bitmap, null for everything else.</summary>
+            public byte[] Rgba;
+            public int RgbaWidth;
+            public int RgbaHeight;
             /// <summary>What rejection popups name this import; the path for a file, a description otherwise.</summary>
             public string Label;
             public Vector3 Position;
@@ -834,9 +838,8 @@ namespace Basis.ImagePickup
 
         /// <summary>
         /// Spawns an image supplied as unpacked pixels, which is what a clipboard bitmap becomes once
-        /// its header has been read. Immediate rather than queued: the caller has already paid the
-        /// unpacking cost, and re-encoding straight away is what makes this a normal shared image with
-        /// a sanitized PNG behind it, exactly like every other source.
+        /// its header has been read. Queued like every other source; the re-encode that gives it a
+        /// sanitized PNG runs on a worker.
         /// </summary>
         /// <param name="rgba">Top-down RGBA32, four bytes per pixel.</param>
         public static bool SpawnFromRgba32(byte[] rgba, int width, int height, string label)
@@ -859,14 +862,18 @@ namespace Basis.ImagePickup
             }
 
             GetSpawnPose(out Vector3 position, out Quaternion rotation);
-            return SpawnValidatedFile(
-                label,
-                BasisImageSecurity.ValidateRgba32(rgba, width, height),
-                position,
-                rotation,
-                Guid.NewGuid(),
-                null
+            _queuedFileSpawns.Enqueue(
+                new QueuedFileSpawn
+                {
+                    Rgba = rgba,
+                    RgbaWidth = width,
+                    RgbaHeight = height,
+                    Label = label,
+                    Position = position,
+                    Rotation = rotation,
+                }
             );
+            return true;
         }
 
         /// <summary>
@@ -1031,9 +1038,9 @@ namespace Basis.ImagePickup
                 budget--;
 
                 // Pasted data carries no name, so what it is has to come from the bytes themselves.
-                bool animated = queued.Data != null
+                bool animated = queued.Rgba == null && (queued.Data != null
                     ? BasisImageSecurity.IsGifData(queued.Data)
-                    : BasisAnimatedImageJobs.IsGifPath(queued.Path);
+                    : BasisAnimatedImageJobs.IsGifPath(queued.Path));
                 if (animated)
                 {
                     QueueGifSpawn(queued, queued.Position, queued.Rotation);
@@ -1051,7 +1058,9 @@ namespace Basis.ImagePickup
         /// </summary>
         private static async void SpawnValidatedFileAsync(QueuedFileSpawn queued)
         {
-            BasisImageValidationResult result = queued.Data != null
+            BasisImageValidationResult result = queued.Rgba != null
+                ? await BasisImageSecurity.ValidateRgba32Async(queued.Rgba, queued.RgbaWidth, queued.RgbaHeight)
+                : queued.Data != null
                 ? await BasisImageSecurity.ValidateSourceBytesAsync(queued.Data)
                 : await BasisImageSecurity.ValidateFileAsync(queued.Path);
 

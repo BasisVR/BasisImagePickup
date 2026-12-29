@@ -64,12 +64,23 @@ namespace Basis.ImagePickup
         /// to raw pixels otherwise, which skips a decode that would only undo the encode.
         ///
         /// The unpack runs on the paste rather than in the paced import queue on purpose: it is a
-        /// single linear pass over the rows, far cheaper than the decode and re-encode that follow it,
-        /// and doing it here is what lets the queue see a normal image and stay one code path.
+        /// single linear pass over the rows, and doing it here is what lets the queue see a normal image
+        /// and stay one code path.
         /// </summary>
-        private static void SpawnFromClipboardBitmap(byte[] dib)
+        private static async void SpawnFromClipboardBitmap(byte[] dib)
         {
-            BasisDibDecodeResult decoded = BasisDibImage.Decode(dib, BasisImagePickupSettings.MaxSourceDimension, BasisImagePickupSettings.MaxSourceTotalPixels);
+            int maxDimension = BasisImagePickupSettings.MaxSourceDimension;
+            long maxPixels = BasisImagePickupSettings.MaxSourceTotalPixels;
+            BasisDibDecodeResult decoded;
+            try
+            {
+                decoded = await BasisTasks.Run(() => BasisDibImage.Decode(dib, maxDimension, maxPixels));
+            }
+            catch (System.Exception exception)
+            {
+                BasisDebug.LogError($"Image pickup could not read the clipboard bitmap: {exception}", LogTag);
+                return;
+            }
             if (!decoded.Ok)
             {
                 BasisImagePickupRejectionPopup.Show(DescribeFormat(BasisClipboardImageFormat.Bitmap), decoded.Error);

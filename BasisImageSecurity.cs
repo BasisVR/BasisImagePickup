@@ -271,25 +271,9 @@ namespace Basis.ImagePickup
         public static BasisImageValidationResult ValidateRgba32(byte[] rgba, int width, int height)
         {
             var result = new BasisImageValidationResult();
-
-            if (rgba == null || rgba.Length == 0)
+            if (!CheckRgba32(rgba, width, height, out string checkError))
             {
-                result.Error = "Empty image data";
-                return result;
-            }
-            if (width <= 0 || height <= 0)
-            {
-                result.Error = "Invalid image dimensions";
-                return result;
-            }
-            if ((long)width * height * 4 != rgba.Length)
-            {
-                result.Error = "Pixel data does not match the reported size";
-                return result;
-            }
-            if (!SourceDimensionsWithinCaps(width, height, out string capError))
-            {
-                result.Error = capError;
+                result.Error = checkError;
                 return result;
             }
 
@@ -316,6 +300,59 @@ namespace Basis.ImagePickup
             }
 
             return FinishTexture(decoded, null, true, true);
+        }
+
+        private static bool CheckRgba32(byte[] rgba, int width, int height, out string error)
+        {
+            if (rgba == null || rgba.Length == 0)
+            {
+                error = "Empty image data";
+                return false;
+            }
+            if (width <= 0 || height <= 0)
+            {
+                error = "Invalid image dimensions";
+                return false;
+            }
+            if ((long)width * height * 4 != rgba.Length)
+            {
+                error = "Pixel data does not match the reported size";
+                return false;
+            }
+            return SourceDimensionsWithinCaps(width, height, out error);
+        }
+
+        /// <summary>Async twin of <see cref="ValidateRgba32"/>; same checks, nothing but the final upload on the main thread.</summary>
+        public static async Task<BasisImageValidationResult> ValidateRgba32Async(byte[] rgba, int width, int height)
+        {
+            if (!CheckRgba32(rgba, width, height, out string checkError))
+            {
+                return new BasisImageValidationResult { Error = checkError };
+            }
+            NativeArray<Color32> source = await BasisTasks.Run(() => FlipRows(rgba, width, height));
+            BasisImageFit fit;
+            try
+            {
+                fit = BasisImageFit.Schedule(source, width, height, FitDimension(true));
+            }
+            catch
+            {
+                source.Dispose();
+                throw;
+            }
+            return await FinishFitAsync(fit, null, source, null, true);
+        }
+
+        private static NativeArray<Color32> FlipRows(byte[] rgba, int width, int height)
+        {
+            int stride = width * 4;
+            NativeArray<Color32> pixels = new NativeArray<Color32>(width * height, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            NativeArray<byte> target = pixels.Reinterpret<byte>(4);
+            for (int y = 0; y < height; y++)
+            {
+                NativeArray<byte>.Copy(rgba, y * stride, target, (height - 1 - y) * stride, stride);
+            }
+            return pixels;
         }
 
         /// <summary>
@@ -521,6 +558,25 @@ namespace Basis.ImagePickup
                 return result;
             }
 
+            if (sourceFormat == SourceImageFormat.Png && BasisTasks.ThreadsAvailable)
+            {
+                NativeArray<Color32> workerPixels = await BasisTasks.Run(() => BasisPngPixels.TryDecode(bytes, headerW, headerH, out NativeArray<Color32> pixels) ? pixels : default);
+                if (workerPixels.IsCreated)
+                {
+                    BasisImageFit workerFit;
+                    try
+                    {
+                        workerFit = BasisImageFit.Schedule(workerPixels, headerW, headerH, FitDimension(allowDownscale));
+                    }
+                    catch
+                    {
+                        workerPixels.Dispose();
+                        throw;
+                    }
+                    return await FinishFitAsync(workerFit, null, workerPixels, bytes, reencode);
+                }
+            }
+
             Texture2D decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             bool loaded;
             try
@@ -569,7 +625,20 @@ namespace Basis.ImagePickup
                 result.Error = scheduleError;
                 return result;
             }
+            return await FinishFitAsync(fit, decoded, ownedSource, bytes, reencode);
+        }
 
+        private static int FitDimension(bool allowDownscale) => allowDownscale ? BasisImagePickupSettings.LocalShareDimension : int.MaxValue;
+
+        private static async Task<BasisImageValidationResult> FinishFitAsync(
+            BasisImageFit fit,
+            Texture2D decoded,
+            NativeArray<Color32> ownedSource,
+            byte[] bytes,
+            bool reencode
+        )
+        {
+            var result = new BasisImageValidationResult();
             try
             {
                 while (!fit.Handle.IsCompleted)
@@ -621,7 +690,7 @@ namespace Basis.ImagePickup
         {
             fit = default;
             ownedSource = default;
-            int fitDimension = allowDownscale ? BasisImagePickupSettings.LocalShareDimension : int.MaxValue;
+            int fitDimension = FitDimension(allowDownscale);
             NativeArray<Color32> source;
             try
             {

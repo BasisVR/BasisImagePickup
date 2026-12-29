@@ -236,6 +236,41 @@ namespace Basis.ImagePickup.Tests
             }
         }
 
+        [TestCase(2)]
+        [TestCase(6)]
+        public void WorkerDecodeMatchesUnityPixelForPixel(int colorType)
+        {
+            byte[] png = BuildPng(7, 10, colorType, 8, Rows(7, 10, Channels(colorType), 1229), new byte[] { 0, 1, 2, 3, 4 });
+
+            Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                Assert.That(ImageConversion.LoadImage(texture, png), Is.True);
+                Assert.That(BasisPngPixels.TryDecode(png, 7, 10, out Unity.Collections.NativeArray<Color32> pixels), Is.True);
+                using (pixels)
+                {
+                    Assert.That(pixels.ToArray(), Is.EqualTo(texture.GetPixels32()));
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
+        [Test]
+        public void WorkerDecodeLeavesUnusualFilesToUnity()
+        {
+            byte[] plain = BuildPng(4, 4, 6, 8, Rows(4, 4, 4, 7), new byte[] { 0 });
+            Assert.That(BasisPngPixels.TryDecode(plain, 5, 4, out _), Is.False, "size");
+            Assert.That(BasisPngPixels.TryDecode(plain.AsSpan(0, plain.Length - 30).ToArray(), 4, 4, out _), Is.False, "truncated");
+            Assert.That(BasisPngPixels.TryDecode(BuildPng(4, 4, 6, 16, Rows(4, 4, 8, 7), new byte[] { 0 }), 4, 4, out _), Is.False, "16 bit");
+            Assert.That(BasisPngPixels.TryDecode(BuildPng(4, 4, 3, 8, Rows(4, 4, 1, 7), new byte[] { 0 }), 4, 4, out _), Is.False, "palette");
+            Assert.That(BasisPngPixels.TryDecode(BuildPng(4, 4, 6, 8, Rows(4, 4, 4, 7), new byte[] { 0 }, interlace: 1), 4, 4, out _), Is.False, "interlaced");
+            plain[plain.Length / 2] ^= 1;
+            Assert.That(BasisPngPixels.TryDecode(plain, 4, 4, out _), Is.False, "checksum");
+        }
+
         [Test]
         public void ClipboardCopyOffersThePngAndABitmapOfTheSamePixels()
         {
