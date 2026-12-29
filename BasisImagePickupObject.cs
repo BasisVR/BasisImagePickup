@@ -183,6 +183,7 @@ namespace Basis.ImagePickup
             interactable.RigidRef = body;
             interactable.GenerateColliderMesh = false;
             interactable.enableScaleWithGesture = true;
+            interactable.SeatByTriggerColliders = true;
             interactable.minScalePercent = 25f;
             interactable.maxScalePercent = 400f;
             pickup._interactable = interactable;
