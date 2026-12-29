@@ -86,7 +86,7 @@ namespace Basis.ImagePickup
 
             if (!TryGetSourceFormatFromExtension(path, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .gif, or .webp";
+                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .jfif, .gif, or .webp";
                 return result;
             }
 
@@ -329,7 +329,7 @@ namespace Basis.ImagePickup
 
             if (!TryGetSourceFormatFromExtension(path, out SourceImageFormat sourceFormat))
             {
-                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .gif, or .webp";
+                result.Error = "Unsupported image type; use .png, .jpg, .jpeg, .jfif, .gif, or .webp";
                 return result;
             }
 
@@ -1247,6 +1247,7 @@ namespace Basis.ImagePickup
             if (
                 extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".jfif", StringComparison.OrdinalIgnoreCase)
             )
             {
                 format = SourceImageFormat.Jpeg;
