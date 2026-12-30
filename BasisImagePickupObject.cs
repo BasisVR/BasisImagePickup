@@ -21,7 +21,15 @@ namespace Basis.ImagePickup
     public partial class BasisImagePickupObject : MonoBehaviour
     {
         private const BasisDebug.LogTag LogTag = BasisDebug.LogTag.Pickups;
-        private const float TransferLabelDropMeters = 0.06f;
+        private const float TransferLabelDropMeters = 0.06f, SaveFailedSeconds = 4f;
+
+        private enum SaveState
+        {
+            Idle,
+            Saving,
+            Saved,
+            Failed,
+        }
 
         [NonSerialized] public Guid ImageId;
         public ushort OwnerId;
@@ -33,10 +41,11 @@ namespace Basis.ImagePickup
         public TextMeshProUGUI HideLabel;
         public TextMeshProUGUI DeleteLabel;
         public TextMeshProUGUI SpawnerLabel;
-        public TextMeshProUGUI SaveLabel;
+        public BasisWorldPanelKit.WorldButton SaveButton;
         public TextMeshProUGUI CopyLabel;
         private bool _languageHooked;
         private bool _copyPending;
+        private SaveState _saveState;
 
         private Texture2D _posterTexture;
         private byte[] _cleanPng;
@@ -486,13 +495,38 @@ namespace Basis.ImagePickup
 
         public void OnSavePressed()
         {
-            if (_cleanPng == null || _cleanPng.Length == 0) return;
+            if (_cleanPng == null || _cleanPng.Length == 0 || _saveState == SaveState.Saving) return;
             if (TryCopyGifSource(out byte[] gif))
             {
+                ShowSave(SaveState.Saving);
                 SaveGifAsync(gif, _cleanPng);
                 return;
             }
-            SavePng(_cleanPng);
+            ShowSave(SavePng(_cleanPng) ? SaveState.Saved : SaveState.Failed);
+        }
+
+        /// <summary>Saved stays, so the picture keeps telling that it was; a failure goes back to the offer.</summary>
+        private void ShowSave(SaveState state)
+        {
+            _saveState = state;
+            RefreshSaveButton();
+            CancelInvoke(nameof(OfferSaveAgain));
+            if (state == SaveState.Failed) Invoke(nameof(OfferSaveAgain), SaveFailedSeconds);
+        }
+
+        private void OfferSaveAgain() => ShowSave(SaveState.Idle);
+
+        private void RefreshSaveButton()
+        {
+            if (SaveButton == null) return;
+            SaveButton.SetText(BasisLocalization.Get(_saveState switch
+            {
+                SaveState.Saving => "imagePickup.panel.saving",
+                SaveState.Saved => "imagePickup.panel.saved",
+                SaveState.Failed => "imagePickup.panel.saveFailed",
+                _ => "imagePickup.panel.save",
+            }));
+            SaveButton.SetInteractable(_saveState != SaveState.Saving);
         }
 
         private bool TryCopyGifSource(out byte[] gif)
@@ -505,7 +539,7 @@ namespace Basis.ImagePickup
             return true;
         }
 
-        private static async void SaveGifAsync(byte[] gif, byte[] posterPng)
+        private async void SaveGifAsync(byte[] gif, byte[] posterPng)
         {
             string path = null;
             string error;
@@ -523,10 +557,12 @@ namespace Basis.ImagePickup
             if (error == null)
             {
                 BasisDebug.Log($"Image pickup saved to {path}", LogTag);
+                if (this != null) ShowSave(SaveState.Saved);
                 return;
             }
             BasisDebug.LogWarning($"Image pickup could not save the GIF ({error}); saving the poster frame instead.", LogTag);
-            SavePng(posterPng);
+            bool saved = SavePng(posterPng);
+            if (this != null) ShowSave(saved ? SaveState.Saved : SaveState.Failed);
         }
 
         private static string WriteCleanGif(byte[] gif, string folder, string path)
@@ -550,7 +586,7 @@ namespace Basis.ImagePickup
             }
         }
 
-        private static void SavePng(byte[] png)
+        private static bool SavePng(byte[] png)
         {
             try
             {
@@ -559,10 +595,12 @@ namespace Basis.ImagePickup
                 string path = Path.Combine(folder, BasisImageSecurity.GenerateSafeFileName());
                 File.WriteAllBytes(path, png);
                 BasisDebug.Log($"Image pickup saved to {path}", LogTag);
+                return true;
             }
             catch (Exception e)
             {
                 BasisDebug.LogError($"Image pickup save failed: {e.Message}", LogTag);
+                return false;
             }
         }
 
@@ -793,7 +831,7 @@ namespace Basis.ImagePickup
                 SpawnerLabel.text = string.IsNullOrEmpty(HandoverNote) ? spawner : spawner + "\n" + HandoverNote;
             }
             if (HideLabel != null) HideLabel.text = BasisLocalization.Get(_hidden ? "imagePickup.panel.show" : "imagePickup.panel.hide");
-            if (SaveLabel != null) SaveLabel.text = BasisLocalization.Get("imagePickup.panel.save");
+            RefreshSaveButton();
             if (CopyLabel != null) CopyLabel.text = BasisLocalization.Get("imagePickup.panel.copy");
             if (DeleteLabel != null) DeleteLabel.text = BasisLocalization.Get(_deleteArmed ? "imagePickup.panel.confirmDelete" : "imagePickup.panel.delete");
         }

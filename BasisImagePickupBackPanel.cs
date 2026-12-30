@@ -56,16 +56,16 @@ namespace Basis.ImagePickup
             float bottomRow = Margin + ButtonHeight * 0.5f;
             float topRow = bottomRow + ButtonHeight + Gap;
 
-            pickup.HideLabel = AddButton(canvasRect, leftX, topRow, halfWidth, BasisWorldPanelKit.AddressableIcon(EyeOffIconAddress), BasisWorldPanelKit.StyleButton, pickup.OnHidePressed);
-            pickup.SaveLabel = AddButton(canvasRect, rightX, topRow, halfWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.FileTray), BasisWorldPanelKit.StyleButton, pickup.OnSavePressed);
+            pickup.HideLabel = AddButton(canvasRect, leftX, topRow, halfWidth, BasisWorldPanelKit.AddressableIcon(EyeOffIconAddress), BasisWorldPanelKit.StyleButton, pickup.OnHidePressed).Label;
+            pickup.SaveButton = AddButton(canvasRect, rightX, topRow, halfWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.FileTray), BasisWorldPanelKit.StyleButton, pickup.OnSavePressed);
             if (canCopy)
             {
-                pickup.CopyLabel = AddButton(canvasRect, leftX, bottomRow, halfWidth, BasisWorldPanelKit.CopyIcon, BasisWorldPanelKit.StyleButton, pickup.OnCopyPressed);
-                pickup.DeleteLabel = AddButton(canvasRect, rightX, bottomRow, halfWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.Trash), BasisWorldPanelKit.StyleButtonDanger, pickup.OnDeletePressed);
+                pickup.CopyLabel = AddButton(canvasRect, leftX, bottomRow, halfWidth, BasisWorldPanelKit.CopyIcon, BasisWorldPanelKit.StyleButton, pickup.OnCopyPressed).Label;
+                pickup.DeleteLabel = AddButton(canvasRect, rightX, bottomRow, halfWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.Trash), BasisWorldPanelKit.StyleButtonDanger, pickup.OnDeletePressed).Label;
             }
             else
             {
-                pickup.DeleteLabel = AddButton(canvasRect, 0f, bottomRow, innerWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.Trash), BasisWorldPanelKit.StyleButtonDanger, pickup.OnDeletePressed);
+                pickup.DeleteLabel = AddButton(canvasRect, 0f, bottomRow, innerWidth, BasisWorldPanelKit.AddressableIcon(AddressableAssets.Sprites.Trash), BasisWorldPanelKit.StyleButtonDanger, pickup.OnDeletePressed).Label;
             }
             pickup.RefreshPanelLabels();
 
@@ -73,11 +73,11 @@ namespace Basis.ImagePickup
             return canvasObject;
         }
 
-        private static TextMeshProUGUI AddButton(RectTransform parent, float x, float fromBottom, float width, Sprite icon, string style, UnityAction onClick)
+        private static BasisWorldPanelKit.WorldButton AddButton(RectTransform parent, float x, float fromBottom, float width, Sprite icon, string style, UnityAction onClick)
         {
             BasisWorldPanelKit.WorldButton button = BasisWorldPanelKit.CreateButton(parent, new Vector2(x, 0f), new Vector2(width, ButtonHeight), icon, string.Empty, style, onClick);
             BasisWorldPanelKit.AnchorBottom(button.Background.rectTransform, fromBottom);
-            return button.Label;
+            return button;
         }
     }
 }
